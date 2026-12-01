@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Launch DeepSeek Harness headless with local credentials and a writable runtime.
+set -euo pipefail
+
+CLI="${DSH_CLI:-/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh}"
+PROFILE="${DSH_HANDOFF_PROFILE:-headless}"
+HOME_DIR="${DSH_HANDOFF_HOME:-}"
+
+if [[ ! -x "$CLI" ]]; then
+  if command -v dsh >/dev/null 2>&1; then
+    CLI="$(command -v dsh)"
+  else
+    echo "dsh-handoff: 找不到 dsh，可用 DSH_CLI=<path> 指定" >&2
+    exit 127
+  fi
+fi
+
+# 从交互式凭据库取 refs；只导出，不打印、不写文件。
+read_ref() {
+  local name="$1" file="$HOME/.dsh/.credentials.yaml" value=""
+  [[ -r "$file" ]] || return 1
+  value="$(ruby -ryaml -e '
+    begin
+      refs = YAML.load_file(ARGV[0])["refs"] || {}
+      v = refs[ARGV[1]]
+      print v if v.is_a?(String)
+    rescue StandardError
+    end
+  ' "$file" "$name" 2>/dev/null || true)"
+  [[ -n "$value" ]] || return 1
+  printf '%s' "$value"
+}
+
+if [[ -z "${DEEPSEEK_API_KEY:-}" ]]; then
+  if key="$(read_ref DEEPSEEK_API_KEY)"; then
+    export DEEPSEEK_API_KEY="$key"
+  fi
+fi
+if [[ -z "${DEEPSEEK_API_KEY:-}" ]]; then
+  echo "dsh-handoff: 启动环境没有 DEEPSEEK_API_KEY，且 ~/.dsh/.credentials.yaml 里也没有可用 refs" >&2
+  exit 78
+fi
+
+if [[ -z "$HOME_DIR" ]]; then
+  HOME_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dsh-handoff.XXXXXXXX")"
+fi
+mkdir -p "$HOME_DIR/profiles"
+if [[ ! -e "$HOME_DIR/profiles/$PROFILE" && -d "$HOME/.dsh/profiles/$PROFILE" ]]; then
+  cp -R "$HOME/.dsh/profiles/$PROFILE" "$HOME_DIR/profiles/" 
+fi
+
+# Preserve the requested permission mode, including when nested sandboxing fails.
+export DSH_HOME="$HOME_DIR"
+exec "$CLI" --profile "$PROFILE" "$@"
